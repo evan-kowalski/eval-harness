@@ -1,0 +1,132 @@
+name: Eval Harness Suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Model name from GitHub Models catalog'
+        required: true
+        default: 'DeepSeek-R1'
+      prompt:
+        description: 'Evaluation Prompt'
+        required: true
+        default: 'What is the capital of France? Answer in one short sentence.'
+
+permissions:
+  contents: write
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Run Evaluation Harness
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL_NAME: ${{ github.event.inputs.model }}
+          PROMPT_TEXT: ${{ github.event.inputs.prompt }}
+        run: |
+          python -c "
+          import os, sys, time, json, urllib.request, urllib.error
+
+          model = os.environ.get('MODEL_NAME', 'DeepSeek-R1')
+          prompt = os.environ.get('PROMPT_TEXT', 'What is the capital of France? Answer in one short sentence.')
+          token = os.environ.get('GITHUB_TOKEN', '')
+          url = 'https://models.inference.ai.azure.com/chat/completions'
+
+          headers = {
+              'Content-Type': 'application/json',
+              'Authorization': f'Bearer {token}'
+          }
+
+          payload = {
+              'messages': [{'role': 'user', 'content': prompt}],
+              'model': model,
+              'temperature': 0.7
+          }
+
+          data = json.dumps(payload).encode('utf-8')
+          max_retries = 5
+          delay = 2.0
+          result = None
+
+          for attempt in range(max_retries + 1):
+              start_time = time.time()
+              req = urllib.request.Request(url, data=data, headers=headers, method='POST')
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as resp:
+                      latency = time.time() - start_time
+                      resp_body = resp.read().decode('utf-8')
+                      resp_json = json.loads(resp_body)
+                      content = ''
+                      if 'choices' in resp_json and len(resp_json['choices']) > 0:
+                          choice = resp_json['choices'][0]
+                          if 'message' in choice and 'content' in choice['message']:
+                              content = choice['message']['content']
+                          elif 'text' in choice:
+                              content = choice['text']
+                      result = {
+                          'prompt': prompt,
+                          'model': model,
+                          'response': content,
+                          'latency': round(latency, 4),
+                          'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start_time)),
+                          'status': 'success'
+                      }
+                      break
+              except urllib.error.HTTPError as e:
+                  latency = time.time() - start_time
+                  if e.code == 429 and attempt < max_retries:
+                      print(f'Rate limited (429), backing off for {delay}s...')
+                      time.sleep(delay)
+                      delay *= 2.0
+                      continue
+                  err_msg = e.read().decode('utf-8', errors='replace')
+                  result = {
+                      'prompt': prompt,
+                      'model': model,
+                      'response': f'HTTP {e.code}: {err_msg}',
+                      'latency': round(latency, 4),
+                      'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start_time)),
+                      'status': 'error'
+                  }
+                  break
+              except Exception as e:
+                  latency = time.time() - start_time
+                  result = {
+                      'prompt': prompt,
+                      'model': model,
+                      'response': str(e),
+                      'latency': round(latency, 4),
+                      'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start_time)),
+                      'status': 'exception'
+                  }
+                  break
+
+          print('Evaluation Result:')
+          print(json.dumps(result, indent=2))
+          with open('results.jsonl', 'a', encoding='utf-8') as f:
+              f.write(json.dumps(result, ensure_ascii=False) + '
+')
+          "
+
+      - name: Commit results
+        run: |
+          git config --local user.email \"action@github.com\"
+          git config --local user.name \"GitHub Action\"
+          git add results.jsonl
+          git commit -m \"Add evaluation results [skip ci]\" || echo \"No changes to commit\"
+          git push origin main || echo \"Push failed or nothing to push\"
+
+      - name: Upload results artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: results.jsonl
