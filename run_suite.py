@@ -74,8 +74,7 @@ def main():
 
     print("Result:", json.dumps(result, indent=2))
     with open("results.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps(result, ensure_ascii=False) + "
-")
+        f.write(json.dumps(result, ensure_ascii=False) + chr(10))
 
 if __name__ == "__main__":
     main()
