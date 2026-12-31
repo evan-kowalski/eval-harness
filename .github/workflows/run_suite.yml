@@ -1,7 +1,9 @@
 name: Eval Harness Suite
 
 on:
-  workflow_dispatch:
+ 
+   push:
+   workflow_dispatch:
     inputs:
       model:
         description: 'Model name'
